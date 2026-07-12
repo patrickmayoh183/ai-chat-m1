@@ -6,6 +6,8 @@
 
 body {
   font-family: system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
-  background: #f5f6f8;
+  background: linear-gradient(135deg, #e8ecfb 0%, #f2f5fc 45%, #e9f1fd 100%);
+  background-attachment: fixed;
   color: #1f2329;
+  min-height: 100vh;
 }

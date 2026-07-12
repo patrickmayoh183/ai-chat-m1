@@ -35,7 +35,8 @@ const input = ref('')
 const loading = ref(false)
 const listRef = ref<HTMLDivElement | null>(null)
 const me = ref<Me | null>(null)
-const panelOpen = ref(false)   // 移动端文档抽屉开关
+const docOpen = ref(false)     // 移动端·知识库抽屉
+const histOpen = ref(false)    // 移动端·对话历史抽屉
 const conversations = ref<ConvSummary[]>([])
 const currentConvId = ref<number | null>(null)
 
@@ -72,7 +73,8 @@ async function openConversation(id: number) {
     rewritten: m.rewritten || undefined,
   }))
   currentConvId.value = id
-  panelOpen.value = false
+  docOpen.value = false
+  histOpen.value = false
   await scrollToBottom()
 }
 
@@ -231,11 +233,75 @@ function onKeydown(e: KeyboardEvent) {
 
   <!-- 已登录：主界面 -->
   <div v-else class="app">
-    <!-- 移动端遮罩：点击关闭抽屉 -->
-    <div v-if="panelOpen" class="panel-overlay" @click="panelOpen = false"></div>
-    <div class="panel-wrap" :class="{ open: panelOpen }">
-      <div class="side">
-        <!-- 对话历史 -->
+    <div class="shell">
+      <!-- 移动端抽屉遮罩 -->
+      <div
+        v-if="docOpen || histOpen"
+        class="rail-overlay"
+        @click="docOpen = false; histOpen = false"
+      ></div>
+
+      <!-- 左栏：知识库 -->
+      <aside class="rail rail-left" :class="{ open: docOpen }">
+        <DocumentPanel />
+      </aside>
+
+      <!-- 中栏：聊天 -->
+      <div class="chat">
+        <header class="header">
+          <button class="rail-toggle" title="知识库" @click="docOpen = !docOpen">📁</button>
+          <span class="brand"><span class="brand-dot">🤖</span> AI 知识库助手</span>
+          <div class="header-right">
+            <span v-if="me" class="quota" :class="{ low: me.remaining <= 3 }">
+              剩余 {{ me.remaining }}/{{ me.dailyLimit }}
+            </span>
+            <span class="user">{{ username }}</span>
+            <button class="new-btn primary" :disabled="loading" @click="newConversation">＋ 新对话</button>
+            <button class="new-btn" @click="logout">退出</button>
+            <button class="rail-toggle" title="对话历史" @click="histOpen = !histOpen">💬</button>
+          </div>
+        </header>
+
+        <div ref="listRef" class="list">
+          <div v-if="messages.length === 0" class="empty">
+            <div class="empty-icon">💡</div>
+            <p>先上传文档，再问它文档里的内容</p>
+            <p class="empty-sub">支持多轮追问 · 回答会标注来源</p>
+          </div>
+          <div v-for="(m, i) in messages" :key="i" class="row" :class="m.role">
+            <div class="bubble">
+              <!-- 用户消息纯文本；助手消息渲染 Markdown -->
+              <template v-if="m.role === 'user'">{{ m.content }}</template>
+              <div v-else class="md" v-html="renderMarkdown(m.content)"></div>
+              <span v-if="loading && i === messages.length - 1" class="cursor">▋</span>
+
+              <div v-if="m.rewritten" class="rewritten">🔎 检索问题已改写为：{{ m.rewritten }}</div>
+              <div
+                v-if="m.role === 'assistant' && uniqueSources(m.sources).length"
+                class="sources"
+              >
+                来源：
+                <span v-for="s in uniqueSources(m.sources)" :key="s" class="src-tag">{{ s }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="input-bar">
+          <textarea
+            v-model="input"
+            :disabled="loading"
+            placeholder="输入问题，Enter 发送 / Shift+Enter 换行"
+            @keydown="onKeydown"
+          />
+          <button class="send-btn" :disabled="loading || !input.trim()" @click="send">
+            {{ loading ? '生成中…' : '发送' }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 右栏：对话历史 -->
+      <aside class="rail rail-right" :class="{ open: histOpen }">
         <section class="conv-section">
           <div class="side-title">💬 对话历史</div>
           <ul class="conv-list">
@@ -252,84 +318,79 @@ function onKeydown(e: KeyboardEvent) {
             <li v-if="conversations.length === 0" class="conv-empty">还没有历史对话</li>
           </ul>
         </section>
-        <!-- 知识库 -->
-        <DocumentPanel />
-      </div>
-    </div>
-
-    <div class="chat">
-      <header class="header">
-        <button class="panel-toggle" title="知识库" @click="panelOpen = !panelOpen">📁</button>
-        <span class="title">🤖 AI 知识库助手 · M4</span>
-        <div class="header-right">
-          <span v-if="me" class="quota" :class="{ low: me.remaining <= 3 }">
-            剩余 {{ me.remaining }}/{{ me.dailyLimit }}
-          </span>
-          <span class="user">{{ username }}</span>
-          <button class="new-btn" :disabled="loading" @click="newConversation">＋ 新对话</button>
-          <button class="new-btn" @click="logout">退出</button>
-        </div>
-      </header>
-
-      <div ref="listRef" class="list">
-        <div v-if="messages.length === 0" class="empty">
-          先在左侧上传文档，再问它文档里的内容（支持多轮追问）
-        </div>
-        <div v-for="(m, i) in messages" :key="i" class="row" :class="m.role">
-          <div class="bubble">
-            <!-- 用户消息纯文本；助手消息渲染 Markdown -->
-            <template v-if="m.role === 'user'">{{ m.content }}</template>
-            <div v-else class="md" v-html="renderMarkdown(m.content)"></div>
-            <span v-if="loading && i === messages.length - 1" class="cursor">▋</span>
-
-            <div v-if="m.rewritten" class="rewritten">🔎 检索问题已改写为：{{ m.rewritten }}</div>
-            <div
-              v-if="m.role === 'assistant' && uniqueSources(m.sources).length"
-              class="sources"
-            >
-              来源：
-              <span v-for="s in uniqueSources(m.sources)" :key="s" class="src-tag">{{ s }}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="input-bar">
-        <textarea
-          v-model="input"
-          :disabled="loading"
-          placeholder="输入问题，Enter 发送 / Shift+Enter 换行"
-          @keydown="onKeydown"
-        />
-        <button :disabled="loading || !input.trim()" @click="send">
-          {{ loading ? '生成中…' : '发送' }}
-        </button>
-      </div>
+      </aside>
     </div>
   </div>
 </template>
 
 <style scoped>
+/* ===== 渐变背景上的居中圆角卡片，内含三栏 ===== */
 .app {
-  display: flex;
   height: 100vh;
-  max-width: 1000px;
-  margin: 0 auto;
-  background: #fff;
+  padding: 16px;
+  display: flex;
+  justify-content: center;
 }
+.shell {
+  position: relative;
+  width: 100%;
+  max-width: 1500px;
+  display: flex;
+  background: #fff;
+  border-radius: 18px;
+  box-shadow: 0 16px 50px rgba(31, 41, 99, 0.12);
+  overflow: hidden;
+}
+
+/* 两侧栏 */
+.rail {
+  flex-shrink: 0;
+  background: #fbfcfe;
+  display: flex;
+  flex-direction: column;
+}
+.rail-left {
+  width: 236px;
+  border-right: 1px solid #eef0f5;
+}
+.rail-right {
+  width: 264px;
+  border-left: 1px solid #eef0f5;
+}
+
+/* 中栏聊天 */
 .chat {
   flex: 1;
   display: flex;
   flex-direction: column;
   min-width: 0;
+  background: #fff;
 }
+
+/* 顶栏 */
 .header {
-  padding: 14px 20px;
-  font-weight: 600;
-  border-bottom: 1px solid #eee;
+  padding: 14px 22px;
+  border-bottom: 1px solid #eef0f5;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
+  background: linear-gradient(180deg, #ffffff, #fbfcfe);
+}
+.brand {
+  font-weight: 700;
+  font-size: 15px;
+  letter-spacing: 0.2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  background: linear-gradient(90deg, #4c6ef5, #7048e8);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.brand-dot {
+  -webkit-text-fill-color: initial;
 }
 .header-right {
   display: flex;
@@ -338,10 +399,11 @@ function onKeydown(e: KeyboardEvent) {
 }
 .quota {
   font-size: 12px;
+  font-weight: 600;
   color: #2f9e44;
   background: #ebfbee;
-  padding: 3px 10px;
-  border-radius: 10px;
+  padding: 4px 11px;
+  border-radius: 20px;
 }
 .quota.low {
   color: #e8590c;
@@ -349,69 +411,196 @@ function onKeydown(e: KeyboardEvent) {
 }
 .user {
   font-size: 13px;
-  color: #495057;
+  color: #667085;
 }
 .new-btn {
   font-size: 13px;
-  font-weight: 400;
-  padding: 5px 12px;
-  border: 1px solid #dcdfe6;
-  border-radius: 6px;
+  padding: 6px 13px;
+  border: 1px solid #e3e6ef;
+  border-radius: 8px;
   background: #fff;
+  color: #495057;
   cursor: pointer;
+  transition: all 0.15s;
+}
+.new-btn:hover {
+  border-color: #c9cfdd;
+  background: #f8f9fc;
+}
+.new-btn.primary {
+  border: none;
+  color: #fff;
+  background: linear-gradient(135deg, #4c6ef5, #6a45e0);
+  box-shadow: 0 2px 8px rgba(76, 110, 245, 0.3);
+}
+.new-btn.primary:hover {
+  filter: brightness(1.05);
+  background: linear-gradient(135deg, #4c6ef5, #6a45e0);
 }
 .new-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
 }
 
-/* 左侧栏：对话历史(上) + 知识库(下) */
-.side {
-  display: flex;
-  flex-direction: column;
-  width: 240px;
-  height: 100%;
-  background: #fafbfc;
-  border-right: 1px solid #eee;
+/* 消息列表 */
+.list {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 22px;
 }
+.empty {
+  text-align: center;
+  margin-top: 12%;
+  color: #98a2b3;
+}
+.empty-icon {
+  font-size: 42px;
+  margin-bottom: 10px;
+}
+.empty-sub {
+  font-size: 12px;
+  margin-top: 6px;
+  color: #b0b7c3;
+}
+.row {
+  display: flex;
+  margin-bottom: 16px;
+}
+.row.user {
+  justify-content: flex-end;
+}
+.bubble {
+  max-width: 78%;
+  padding: 11px 15px;
+  border-radius: 14px;
+  line-height: 1.65;
+  word-break: break-word;
+  font-size: 14.5px;
+}
+.row.user .bubble {
+  background: linear-gradient(135deg, #4c6ef5, #6a45e0);
+  color: #fff;
+  white-space: pre-wrap;
+  border-bottom-right-radius: 4px;
+  box-shadow: 0 3px 10px rgba(76, 110, 245, 0.25);
+}
+.row.assistant .bubble {
+  background: #f5f7fa;
+  color: #1f2329;
+  border: 1px solid #eef0f5;
+  border-bottom-left-radius: 4px;
+}
+.cursor {
+  animation: blink 1s steps(1) infinite;
+  color: #4c6ef5;
+}
+@keyframes blink {
+  50% { opacity: 0; }
+}
+.rewritten {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #f08c00;
+}
+.sources {
+  margin-top: 10px;
+  font-size: 12px;
+  color: #868e96;
+}
+.src-tag {
+  display: inline-block;
+  background: #eef2ff;
+  color: #4c6ef5;
+  padding: 2px 9px;
+  border-radius: 20px;
+  margin: 2px 6px 2px 0;
+  font-weight: 500;
+}
+
+/* 输入区 */
+.input-bar {
+  display: flex;
+  gap: 10px;
+  padding: 14px 22px 18px;
+  border-top: 1px solid #eef0f5;
+}
+textarea {
+  flex: 1;
+  resize: none;
+  height: 50px;
+  padding: 13px 14px;
+  border: 1px solid #e3e6ef;
+  border-radius: 12px;
+  font-family: inherit;
+  font-size: 14px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+textarea:focus {
+  border-color: #4c6ef5;
+  box-shadow: 0 0 0 3px rgba(76, 110, 245, 0.12);
+}
+.send-btn {
+  padding: 0 24px;
+  border: none;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #4c6ef5, #6a45e0);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(76, 110, 245, 0.3);
+  transition: filter 0.15s;
+}
+.send-btn:hover:not(:disabled) {
+  filter: brightness(1.05);
+}
+.send-btn:disabled {
+  background: #c3cbe6;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+/* 对话历史侧栏 */
 .conv-section {
-  flex: 1 1 55%;
-  min-height: 120px;
+  flex: 1;
   display: flex;
   flex-direction: column;
-  padding: 16px 12px 8px;
-  border-bottom: 1px solid #e9ecef;
+  padding: 18px 12px 10px;
   overflow: hidden;
 }
 .side-title {
-  font-weight: 600;
-  font-size: 14px;
-  margin-bottom: 10px;
-  padding: 0 4px;
+  font-weight: 700;
+  font-size: 13px;
+  color: #344054;
+  margin-bottom: 12px;
+  padding: 0 6px;
+  letter-spacing: 0.3px;
 }
 .conv-list {
   flex: 1;
   overflow-y: auto;
   list-style: none;
-  margin: 0;
-  padding: 0;
 }
 .conv-item {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 8px 10px;
-  border-radius: 6px;
+  padding: 9px 11px;
+  border-radius: 10px;
   cursor: pointer;
   font-size: 13px;
-  color: #343a40;
+  color: #475467;
+  margin-bottom: 2px;
+  transition: background 0.12s;
 }
 .conv-item:hover {
-  background: #eef1f4;
+  background: #f0f3f9;
 }
 .conv-item.active {
-  background: #e7f0ff;
-  color: #1c4fd8;
+  background: linear-gradient(135deg, #eef2ff, #f3efff);
+  color: #4c3bd8;
+  font-weight: 600;
 }
 .conv-title {
   flex: 1;
@@ -423,7 +612,7 @@ function onKeydown(e: KeyboardEvent) {
   flex-shrink: 0;
   border: none;
   background: transparent;
-  color: #adb5bd;
+  color: #b0b7c3;
   cursor: pointer;
   font-size: 12px;
   visibility: hidden;
@@ -437,154 +626,81 @@ function onKeydown(e: KeyboardEvent) {
 }
 .conv-empty {
   font-size: 13px;
-  color: #9aa0a6;
+  color: #98a2b3;
   text-align: center;
-  margin-top: 16px;
-}
-.list {
-  flex: 1;
-  overflow-y: auto;
-  padding: 20px;
-}
-.empty {
-  color: #9aa0a6;
-  text-align: center;
-  margin-top: 40px;
-}
-.row {
-  display: flex;
-  margin-bottom: 14px;
-}
-.row.user {
-  justify-content: flex-end;
-}
-.bubble {
-  max-width: 80%;
-  padding: 10px 14px;
-  border-radius: 12px;
-  line-height: 1.6;
-  word-break: break-word;
-}
-.row.user .bubble {
-  background: #4c6ef5;
-  color: #fff;
-  white-space: pre-wrap;
-}
-.row.assistant .bubble {
-  background: #f1f3f5;
-  color: #1f2329;
-}
-.cursor {
-  animation: blink 1s steps(1) infinite;
-}
-@keyframes blink {
-  50% { opacity: 0; }
-}
-.rewritten {
-  margin-top: 8px;
-  font-size: 12px;
-  color: #f08c00;
-}
-.sources {
-  margin-top: 8px;
-  font-size: 12px;
-  color: #868e96;
-}
-.src-tag {
-  display: inline-block;
-  background: #e7f0ff;
-  color: #4c6ef5;
-  padding: 1px 8px;
-  border-radius: 10px;
-  margin-right: 6px;
-}
-.input-bar {
-  display: flex;
-  gap: 10px;
-  padding: 14px 20px;
-  border-top: 1px solid #eee;
-}
-textarea {
-  flex: 1;
-  resize: none;
-  height: 48px;
-  padding: 12px;
-  border: 1px solid #dcdfe6;
-  border-radius: 8px;
-  font-family: inherit;
-  font-size: 14px;
-  outline: none;
-}
-textarea:focus {
-  border-color: #4c6ef5;
-}
-.input-bar button {
-  padding: 0 22px;
-  border: none;
-  border-radius: 8px;
-  background: #4c6ef5;
-  color: #fff;
-  font-size: 14px;
-  cursor: pointer;
-}
-.input-bar button:disabled {
-  background: #b5c0f0;
-  cursor: not-allowed;
+  margin-top: 24px;
 }
 
-/* 桌面端：文档栏正常内联，抽屉按钮/遮罩隐藏 */
-.panel-wrap {
-  display: flex;
-}
-.panel-toggle,
-.panel-overlay {
+/* 抽屉切换按钮 / 遮罩：桌面隐藏 */
+.rail-toggle,
+.rail-overlay {
   display: none;
 }
 
-/* ===== 移动端（≤640px）===== */
-@media (max-width: 640px) {
-  .app {
-    max-width: none;
-  }
+/* 细滚动条 */
+.list::-webkit-scrollbar,
+.conv-list::-webkit-scrollbar {
+  width: 7px;
+}
+.list::-webkit-scrollbar-thumb,
+.conv-list::-webkit-scrollbar-thumb {
+  background: #d7dbe6;
+  border-radius: 4px;
+}
+.list::-webkit-scrollbar-thumb:hover {
+  background: #c2c8d6;
+}
 
-  /* 文档栏改为从左滑出的抽屉 */
-  .panel-wrap {
+/* ===== 移动端（≤720px）：两侧栏变抽屉 ===== */
+@media (max-width: 720px) {
+  .app {
+    padding: 0;
+  }
+  .shell {
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .rail {
     position: fixed;
     top: 0;
-    left: 0;
     height: 100vh;
     z-index: 30;
-    transform: translateX(-100%);
     transition: transform 0.25s ease;
-    box-shadow: 2px 0 12px rgba(0, 0, 0, 0.15);
+    box-shadow: 0 0 24px rgba(0, 0, 0, 0.18);
   }
-  .panel-wrap.open {
+  .rail-left {
+    left: 0;
+    transform: translateX(-100%);
+  }
+  .rail-right {
+    right: 0;
+    transform: translateX(100%);
+  }
+  .rail.open {
     transform: translateX(0);
   }
-  .panel-overlay {
+  .rail-overlay {
     display: block;
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.35);
+    background: rgba(15, 23, 42, 0.4);
     z-index: 20;
   }
-  .panel-toggle {
+  .rail-toggle {
     display: inline-flex;
     align-items: center;
     background: none;
     border: none;
     font-size: 18px;
     cursor: pointer;
-    padding: 0 4px 0 0;
+    padding: 0;
   }
-
-  /* 顶栏更紧凑、允许换行 */
   .header {
     padding: 10px 12px;
     flex-wrap: wrap;
     gap: 6px;
   }
-  .title {
+  .brand {
     font-size: 14px;
   }
   .header-right {
@@ -592,20 +708,19 @@ textarea:focus {
     flex-wrap: wrap;
   }
   .user {
-    display: none;   /* 窄屏隐藏用户名，省出空间 */
+    display: none;
   }
-
   .list {
-    padding: 12px;
+    padding: 14px 12px;
   }
   .bubble {
-    max-width: 88%;
+    max-width: 90%;
   }
   .input-bar {
     padding: 10px 12px;
     gap: 8px;
   }
-  .input-bar button {
+  .send-btn {
     padding: 0 16px;
   }
 }
