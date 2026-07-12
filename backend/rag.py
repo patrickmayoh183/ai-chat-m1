@@ -58,10 +58,18 @@ def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) 
 
 
 # ---------- 3. Embedding ----------
+# 通义 text-embedding-v3 单次最多 10 条；OpenAI 等可放大。可用 EMBED_BATCH 覆盖。
+EMBED_BATCH = int(os.getenv("EMBED_BATCH", "10"))
+
+
 def embed_texts(texts: list[str]) -> list[list[float]]:
-    """批量向量化。"""
-    resp = client.embeddings.create(model=EMBEDDING_MODEL, input=texts)
-    return [d.embedding for d in resp.data]
+    """批量向量化，按 EMBED_BATCH 分批以适配服务商上限。"""
+    out: list[list[float]] = []
+    for i in range(0, len(texts), EMBED_BATCH):
+        batch = texts[i:i + EMBED_BATCH]
+        resp = client.embeddings.create(model=EMBEDDING_MODEL, input=batch)
+        out.extend(d.embedding for d in resp.data)
+    return out
 
 
 def embed_query(text: str) -> list[float]:
