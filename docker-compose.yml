@@ -48,7 +48,26 @@ services:
   web:
     build: ./frontend
     ports:
-      - "8088:80"   # 对外入口
+      - "8088:80"   # 过渡备用入口（Caddy 就绪后可删）
     mem_limit: 64m
     depends_on:
       - gateway
+
+  # ---------- Caddy · HTTPS 前置反代（自动申请/续期证书）----------
+  caddy:
+    image: caddy:2
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data      # 证书持久化，避免重启重申被限流
+      - caddy_config:/config
+    mem_limit: 96m
+    depends_on:
+      - web
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:

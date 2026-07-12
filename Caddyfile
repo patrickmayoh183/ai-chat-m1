@@ -1,0 +1,6 @@
+assistant.ai.ldjava.com {
+    # 转发给内网的 nginx(web) 容器；自动申请/续期 Let's Encrypt 证书
+    reverse_proxy web:80 {
+        flush_interval -1   # 关闭缓冲，支持 SSE 流式问答
+    }
+}
