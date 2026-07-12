@@ -76,3 +76,49 @@ export async function fetchMe(): Promise<Me | null> {
   if (!resp.ok) return null
   return resp.json()
 }
+
+// ===== 对话历史 =====
+export interface ConvSummary {
+  id: number
+  title: string
+  updatedAt: string
+}
+export interface ConvMsgDto {
+  role: 'user' | 'assistant'
+  content: string
+  sources?: string | null   // JSON 字符串
+  rewritten?: string | null
+}
+
+export async function listConversations(): Promise<ConvSummary[]> {
+  const r = await apiFetch('/api/conversations')
+  return r.ok ? r.json() : []
+}
+
+export async function createConversation(title: string): Promise<number | null> {
+  const r = await apiFetch('/api/conversations', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  })
+  return r.ok ? (await r.json()).id : null
+}
+
+export async function getConversation(
+  id: number,
+): Promise<{ id: number; title: string; messages: ConvMsgDto[] } | null> {
+  const r = await apiFetch(`/api/conversations/${id}`)
+  return r.ok ? r.json() : null
+}
+
+export async function appendMessage(id: number, msg: ConvMsgDto): Promise<void> {
+  await apiFetch(`/api/conversations/${id}/messages`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(msg),
+  })
+}
+
+export async function deleteConversation(id: number): Promise<void> {
+  await apiFetch(`/api/conversations/${id}`, { method: 'DELETE' })
+}

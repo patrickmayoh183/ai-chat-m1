@@ -87,9 +87,10 @@ onMounted(loadDocs)
 
 <style scoped>
 .panel {
-  width: 240px;
-  flex-shrink: 0;
-  border-right: 1px solid #eee;
+  width: 100%;
+  flex: 1 1 45%;
+  min-height: 140px;
+  overflow: hidden;
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -126,6 +127,8 @@ onMounted(loadDocs)
 .doc-list {
   list-style: none;
   margin-top: 8px;
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
 }
 .doc-item {

@@ -3,7 +3,20 @@ import { ref, nextTick, onMounted } from 'vue'
 import DocumentPanel from './components/DocumentPanel.vue'
 import LoginView from './components/LoginView.vue'
 import { renderMarkdown } from './markdown'
-import { token, username, clearAuth, streamFetch, fetchMe, type Me } from './api'
+import {
+  token,
+  username,
+  clearAuth,
+  streamFetch,
+  fetchMe,
+  listConversations,
+  createConversation,
+  getConversation,
+  appendMessage,
+  deleteConversation,
+  type Me,
+  type ConvSummary,
+} from './api'
 import 'highlight.js/styles/github.css'
 
 interface Source {
@@ -23,23 +36,57 @@ const loading = ref(false)
 const listRef = ref<HTMLDivElement | null>(null)
 const me = ref<Me | null>(null)
 const panelOpen = ref(false)   // 移动端文档抽屉开关
+const conversations = ref<ConvSummary[]>([])
+const currentConvId = ref<number | null>(null)
 
 async function refreshMe() {
   me.value = await fetchMe()
 }
 
+async function loadConversations() {
+  conversations.value = await listConversations()
+}
+
 async function onAuthed() {
   await refreshMe()
+  await loadConversations()
 }
 
 function logout() {
   clearAuth()
   messages.value = []
   me.value = null
+  conversations.value = []
+  currentConvId.value = null
+}
+
+/** 打开一段历史对话，载入其消息后可继续追问。 */
+async function openConversation(id: number) {
+  if (loading.value) return
+  const c = await getConversation(id)
+  if (!c) return
+  messages.value = c.messages.map((m) => ({
+    role: m.role,
+    content: m.content,
+    sources: m.sources ? JSON.parse(m.sources) : undefined,
+    rewritten: m.rewritten || undefined,
+  }))
+  currentConvId.value = id
+  panelOpen.value = false
+  await scrollToBottom()
+}
+
+async function removeConversation(id: number) {
+  await deleteConversation(id)
+  if (currentConvId.value === id) newConversation()
+  await loadConversations()
 }
 
 onMounted(() => {
-  if (token.value) refreshMe()
+  if (token.value) {
+    refreshMe()
+    loadConversations()
+  }
 })
 
 async function scrollToBottom() {
@@ -50,6 +97,7 @@ async function scrollToBottom() {
 function newConversation() {
   if (loading.value) return
   messages.value = []
+  currentConvId.value = null
 }
 
 async function send() {
@@ -66,6 +114,22 @@ async function send() {
   const assistant = ref<Message>({ role: 'assistant', content: '', sources: [] })
   messages.value.push(assistant.value)
   await scrollToBottom()
+
+  // 会话持久化：首条消息时懒创建会话，并保存用户消息（尽力而为，失败不阻塞聊天）
+  try {
+    if (currentConvId.value == null) {
+      const id = await createConversation(text.slice(0, 40))
+      if (id != null) {
+        currentConvId.value = id
+        await loadConversations()
+      }
+    }
+    if (currentConvId.value != null) {
+      await appendMessage(currentConvId.value, { role: 'user', content: text })
+    }
+  } catch {
+    // 持久化失败不影响对话
+  }
 
   try {
     const resp = await streamFetch('/api/chat/stream', { message: text, history })
@@ -127,6 +191,24 @@ async function send() {
     loading.value = false
     await scrollToBottom()
     refreshMe() // 刷新剩余配额
+
+    // 保存助手回复并刷新会话列表（更新排序/标题）
+    if (currentConvId.value != null && assistant.value.content) {
+      try {
+        await appendMessage(currentConvId.value, {
+          role: 'assistant',
+          content: assistant.value.content,
+          sources:
+            assistant.value.sources && assistant.value.sources.length
+              ? JSON.stringify(assistant.value.sources)
+              : null,
+          rewritten: assistant.value.rewritten ?? null,
+        })
+        await loadConversations()
+      } catch {
+        // 持久化失败不影响展示
+      }
+    }
   }
 }
 
@@ -152,7 +234,27 @@ function onKeydown(e: KeyboardEvent) {
     <!-- 移动端遮罩：点击关闭抽屉 -->
     <div v-if="panelOpen" class="panel-overlay" @click="panelOpen = false"></div>
     <div class="panel-wrap" :class="{ open: panelOpen }">
-      <DocumentPanel />
+      <div class="side">
+        <!-- 对话历史 -->
+        <section class="conv-section">
+          <div class="side-title">💬 对话历史</div>
+          <ul class="conv-list">
+            <li
+              v-for="c in conversations"
+              :key="c.id"
+              class="conv-item"
+              :class="{ active: c.id === currentConvId }"
+              @click="openConversation(c.id)"
+            >
+              <span class="conv-title" :title="c.title">{{ c.title }}</span>
+              <button class="conv-del" title="删除" @click.stop="removeConversation(c.id)">✕</button>
+            </li>
+            <li v-if="conversations.length === 0" class="conv-empty">还没有历史对话</li>
+          </ul>
+        </section>
+        <!-- 知识库 -->
+        <DocumentPanel />
+      </div>
     </div>
 
     <div class="chat">
@@ -261,6 +363,83 @@ function onKeydown(e: KeyboardEvent) {
 .new-btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
+}
+
+/* 左侧栏：对话历史(上) + 知识库(下) */
+.side {
+  display: flex;
+  flex-direction: column;
+  width: 240px;
+  height: 100%;
+  background: #fafbfc;
+  border-right: 1px solid #eee;
+}
+.conv-section {
+  flex: 1 1 55%;
+  min-height: 120px;
+  display: flex;
+  flex-direction: column;
+  padding: 16px 12px 8px;
+  border-bottom: 1px solid #e9ecef;
+  overflow: hidden;
+}
+.side-title {
+  font-weight: 600;
+  font-size: 14px;
+  margin-bottom: 10px;
+  padding: 0 4px;
+}
+.conv-list {
+  flex: 1;
+  overflow-y: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.conv-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #343a40;
+}
+.conv-item:hover {
+  background: #eef1f4;
+}
+.conv-item.active {
+  background: #e7f0ff;
+  color: #1c4fd8;
+}
+.conv-title {
+  flex: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conv-del {
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: #adb5bd;
+  cursor: pointer;
+  font-size: 12px;
+  visibility: hidden;
+}
+.conv-item:hover .conv-del,
+.conv-item.active .conv-del {
+  visibility: visible;
+}
+.conv-del:hover {
+  color: #e03131;
+}
+.conv-empty {
+  font-size: 13px;
+  color: #9aa0a6;
+  text-align: center;
+  margin-top: 16px;
 }
 .list {
   flex: 1;
