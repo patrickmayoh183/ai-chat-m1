@@ -1,0 +1,51 @@
+# M5 · 方案B：数据库用阿里云 RDS PostgreSQL，ECS 上只跑三服务
+# 用法：cp .env.example .env 填好密钥+RDS连接  ->  docker compose up -d --build
+# 访问：http://<ECS公网IP>:8088
+
+services:
+  # ---------- FastAPI · AI/RAG 服务 ----------
+  ai:
+    build: ./backend
+    environment:
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL}
+      MODEL_NAME: ${MODEL_NAME}
+      # Embedding 走独立服务商（DeepSeek 无 Embedding，这里用通义 DashScope）
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY}
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL}
+      EMBEDDING_DIM: ${EMBEDDING_DIM}
+      # 连接 RDS PostgreSQL（走内网地址）
+      DATABASE_URL: postgresql://${DB_USER}:${DB_PASSWORD}@${DB_HOST}:${DB_PORT}/${DB_NAME}
+      RERANK_PROVIDER: ${RERANK_PROVIDER:-keyword}
+      CONDENSE_QUERY: ${CONDENSE_QUERY:-true}
+    mem_limit: 350m
+    expose:
+      - "8000"   # 仅集群内可见，不对外
+
+  # ---------- Spring Boot · 鉴权/配额/网关 ----------
+  gateway:
+    build: ./backend-java
+    environment:
+      JAVA_TOOL_OPTIONS: "-Xmx256m -Xss512k"   # 2c2g 上给 JVM 堆封顶
+      SPRING_DATASOURCE_URL: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}
+      SPRING_DATASOURCE_USERNAME: ${DB_USER}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
+      JWT_SECRET: ${JWT_SECRET}
+      DAILY_LIMIT: ${DAILY_LIMIT:-50}
+      AI_BASE_URL: http://ai:8000
+    mem_limit: 420m
+    depends_on:
+      ai:
+        condition: service_started
+    expose:
+      - "8080"   # 仅集群内可见，通过 web 反代对外
+
+  # ---------- Nginx · 托管前端 + 反代 API ----------
+  web:
+    build: ./frontend
+    ports:
+      - "8088:80"   # 对外入口
+    mem_limit: 64m
+    depends_on:
+      - gateway

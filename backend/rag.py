@@ -1,0 +1,133 @@
+"""
+RAG 核心：解析 → 切分 → Embedding → 入库 → 检索。
+"""
+import io
+import os
+
+from openai import OpenAI
+from pypdf import PdfReader
+
+from db import get_conn
+
+# Embedding 客户端：默认复用对话的 OPENAI_* 配置；
+# 若单独设置 EMBEDDING_API_KEY / EMBEDDING_BASE_URL，则 Embedding 走独立服务商。
+# （用于「DeepSeek 做对话 + 通义 DashScope 做 Embedding」这类混搭，
+#   因为 DeepSeek 没有 Embedding 接口。）
+client = OpenAI(
+    api_key=os.getenv("EMBEDDING_API_KEY") or os.getenv("OPENAI_API_KEY", ""),
+    base_url=os.getenv("EMBEDDING_BASE_URL") or os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+)
+
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "500"))
+CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "80"))
+TOP_K = int(os.getenv("TOP_K", "4"))
+# 重排前先向量召回更多候选，交给 rerank 精排
+CANDIDATE_K = int(os.getenv("CANDIDATE_K", "20"))
+
+
+# ---------- 1. 解析 ----------
+def parse_file(filename: str, raw: bytes) -> str:
+    """把上传的文件读成纯文本。支持 PDF / Markdown / TXT。"""
+    name = filename.lower()
+    if name.endswith(".pdf"):
+        reader = PdfReader(io.BytesIO(raw))
+        return "\n".join(page.extract_text() or "" for page in reader.pages)
+    # md / txt / 其它按 UTF-8 文本处理
+    return raw.decode("utf-8", errors="ignore")
+
+
+# ---------- 2. 切分 ----------
+def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    """按字符长度滑动窗口切分，带重叠以保留上下文。"""
+    text = text.strip()
+    if not text:
+        return []
+    chunks: list[str] = []
+    start = 0
+    n = len(text)
+    while start < n:
+        end = start + size
+        chunk = text[start:end].strip()
+        if chunk:
+            chunks.append(chunk)
+        if end >= n:
+            break
+        start = end - overlap  # 回退 overlap 个字符
+    return chunks
+
+
+# ---------- 3. Embedding ----------
+def embed_texts(texts: list[str]) -> list[list[float]]:
+    """批量向量化。"""
+    resp = client.embeddings.create(model=EMBEDDING_MODEL, input=texts)
+    return [d.embedding for d in resp.data]
+
+
+def embed_query(text: str) -> list[float]:
+    return embed_texts([text])[0]
+
+
+# ---------- 4. 入库 ----------
+def add_document(filename: str, text: str) -> dict:
+    """解析后的文本切分、向量化并写入数据库，返回文档信息。"""
+    chunks = chunk_text(text)
+    if not chunks:
+        raise ValueError("文档内容为空或无法提取文本")
+
+    embeddings = embed_texts(chunks)
+
+    with get_conn() as conn:
+        doc_id = conn.execute(
+            "INSERT INTO documents (filename, chunk_count) VALUES (%s, %s) RETURNING id",
+            (filename, len(chunks)),
+        ).fetchone()[0]
+
+        with conn.cursor() as cur:
+            for content, emb in zip(chunks, embeddings):
+                cur.execute(
+                    "INSERT INTO chunks (document_id, content, embedding) VALUES (%s, %s, %s)",
+                    (doc_id, content, emb),
+                )
+
+    return {"id": doc_id, "filename": filename, "chunk_count": len(chunks)}
+
+
+# ---------- 5. 检索 ----------
+def retrieve(query: str, k: int = TOP_K) -> list[dict]:
+    """向量检索 Top-K 相关片段。用余弦距离(<=>)排序。"""
+    return retrieve_candidates(query, k)
+
+
+def retrieve_candidates(query: str, k: int = CANDIDATE_K) -> list[dict]:
+    """向量召回 Top-k 候选（k 通常较大，供重排精排使用）。"""
+    q_emb = embed_query(query)
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT c.content, d.filename, 1 - (c.embedding <=> %s) AS score
+            FROM chunks c
+            JOIN documents d ON d.id = c.document_id
+            ORDER BY c.embedding <=> %s
+            LIMIT %s
+            """,
+            (q_emb, q_emb, k),
+        ).fetchall()
+    return [{"content": r[0], "filename": r[1], "score": float(r[2])} for r in rows]
+
+
+# ---------- 文档管理 ----------
+def list_documents() -> list[dict]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT id, filename, chunk_count, created_at FROM documents ORDER BY id DESC"
+        ).fetchall()
+    return [
+        {"id": r[0], "filename": r[1], "chunk_count": r[2], "created_at": r[3].isoformat()}
+        for r in rows
+    ]
+
+
+def delete_document(doc_id: int) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM documents WHERE id = %s", (doc_id,))

@@ -1,0 +1,28 @@
+server:
+  port: 8080
+  error:
+    include-message: always   # 让 401/409 等错误的 message 返回给前端展示
+
+spring:
+  datasource:
+    # 复用 M2 的 pgvector 容器（同一个 PostgreSQL）
+    url: jdbc:postgresql://localhost:5432/ragdb
+    username: postgres
+    password: postgres
+  jpa:
+    hibernate:
+      ddl-auto: update   # 自动建 users / usage 表（不影响 FastAPI 的 documents/chunks）
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.PostgreSQLDialect
+
+app:
+  jwt:
+    # 生产环境请改成足够长的随机密钥（>=32字节），并放到环境变量
+    secret: ${JWT_SECRET:change-me-please-a-very-long-random-secret-key-1234567890}
+    expiration-ms: 86400000   # 24 小时
+  quota:
+    daily-limit: ${DAILY_LIMIT:50}   # 每用户每日可提问次数
+  ai-service:
+    base-url: ${AI_BASE_URL:http://localhost:8000}   # FastAPI 地址

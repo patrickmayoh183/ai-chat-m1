@@ -1,0 +1,24 @@
+# ===== 密钥/环境（绝不上传）=====
+.env
+*.env
+!.env.example
+
+# ===== Python =====
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# ===== Java / Maven =====
+backend-java/target/
+*.jar
+
+# ===== 前端 / Node =====
+node_modules/
+frontend/dist/
+
+# ===== 编辑器/系统 =====
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
