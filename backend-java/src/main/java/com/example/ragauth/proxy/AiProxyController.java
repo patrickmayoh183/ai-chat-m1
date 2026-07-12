@@ -29,7 +29,11 @@ public class AiProxyController {
 
     private final QuotaService quotaService;
     private final String aiBaseUrl;
-    private final HttpClient http = HttpClient.newHttpClient();
+    // 强制 HTTP/1.1：默认的 HTTP/2 会先发 h2c 升级握手，uvicorn 不支持，
+    // 会导致带 body 的 POST(如 multipart 上传)请求体损坏 → FastAPI 收不到 file。
+    private final HttpClient http = HttpClient.newBuilder()
+            .version(HttpClient.Version.HTTP_1_1)
+            .build();
 
     public AiProxyController(QuotaService quotaService,
                             @Value("${app.ai-service.base-url}") String aiBaseUrl) {
