@@ -22,6 +22,7 @@ const input = ref('')
 const loading = ref(false)
 const listRef = ref<HTMLDivElement | null>(null)
 const me = ref<Me | null>(null)
+const panelOpen = ref(false)   // 移动端文档抽屉开关
 
 async function refreshMe() {
   me.value = await fetchMe()
@@ -148,11 +149,16 @@ function onKeydown(e: KeyboardEvent) {
 
   <!-- 已登录：主界面 -->
   <div v-else class="app">
-    <DocumentPanel />
+    <!-- 移动端遮罩：点击关闭抽屉 -->
+    <div v-if="panelOpen" class="panel-overlay" @click="panelOpen = false"></div>
+    <div class="panel-wrap" :class="{ open: panelOpen }">
+      <DocumentPanel />
+    </div>
 
     <div class="chat">
       <header class="header">
-        <span>🤖 AI 知识库助手 · M4</span>
+        <button class="panel-toggle" title="知识库" @click="panelOpen = !panelOpen">📁</button>
+        <span class="title">🤖 AI 知识库助手 · M4</span>
         <div class="header-right">
           <span v-if="me" class="quota" :class="{ low: me.remaining <= 3 }">
             剩余 {{ me.remaining }}/{{ me.dailyLimit }}
@@ -345,6 +351,84 @@ textarea:focus {
 .input-bar button:disabled {
   background: #b5c0f0;
   cursor: not-allowed;
+}
+
+/* 桌面端：文档栏正常内联，抽屉按钮/遮罩隐藏 */
+.panel-wrap {
+  display: flex;
+}
+.panel-toggle,
+.panel-overlay {
+  display: none;
+}
+
+/* ===== 移动端（≤640px）===== */
+@media (max-width: 640px) {
+  .app {
+    max-width: none;
+  }
+
+  /* 文档栏改为从左滑出的抽屉 */
+  .panel-wrap {
+    position: fixed;
+    top: 0;
+    left: 0;
+    height: 100vh;
+    z-index: 30;
+    transform: translateX(-100%);
+    transition: transform 0.25s ease;
+    box-shadow: 2px 0 12px rgba(0, 0, 0, 0.15);
+  }
+  .panel-wrap.open {
+    transform: translateX(0);
+  }
+  .panel-overlay {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.35);
+    z-index: 20;
+  }
+  .panel-toggle {
+    display: inline-flex;
+    align-items: center;
+    background: none;
+    border: none;
+    font-size: 18px;
+    cursor: pointer;
+    padding: 0 4px 0 0;
+  }
+
+  /* 顶栏更紧凑、允许换行 */
+  .header {
+    padding: 10px 12px;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .title {
+    font-size: 14px;
+  }
+  .header-right {
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .user {
+    display: none;   /* 窄屏隐藏用户名，省出空间 */
+  }
+
+  .list {
+    padding: 12px;
+  }
+  .bubble {
+    max-width: 88%;
+  }
+  .input-bar {
+    padding: 10px 12px;
+    gap: 8px;
+  }
+  .input-bar button {
+    padding: 0 16px;
+  }
 }
 </style>
 
