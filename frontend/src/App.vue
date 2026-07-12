@@ -87,7 +87,8 @@ async function send() {
     const decoder = new TextDecoder('utf-8')
     let buffer = ''
 
-    while (true) {
+    let streamDone = false
+    while (!streamDone) {
       const { done, value } = await reader.read()
       if (done) break
       buffer += decoder.decode(value, { stream: true })
@@ -99,7 +100,7 @@ async function send() {
         const line = part.trim()
         if (!line.startsWith('data:')) continue
         const data = line.slice(5).trim()
-        if (data === '[DONE]') continue
+        if (data === '[DONE]') { streamDone = true; break }  // 收到结束标记，主动退出
         try {
           const parsed = JSON.parse(data)
           if (parsed.sources) {
@@ -117,7 +118,10 @@ async function send() {
       }
     }
   } catch (e) {
-    assistant.value.content = `网络错误：${(e as Error).message}`
+    // 流关闭瞬间偶发抛错：若答案已生成，别用错误覆盖它
+    if (!assistant.value.content) {
+      assistant.value.content = `网络错误：${(e as Error).message}`
+    }
   } finally {
     loading.value = false
     await scrollToBottom()
