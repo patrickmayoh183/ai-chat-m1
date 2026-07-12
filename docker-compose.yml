@@ -28,6 +28,9 @@ services:
     build: ./backend-java
     environment:
       JAVA_TOOL_OPTIONS: "-Xmx256m -Xss512k"   # 2c2g 上给 JVM 堆封顶
+      # 上传上限调到 20MB（默认单文件仅 1MB），与 Nginx 的 client_max_body_size 对齐
+      SPRING_SERVLET_MULTIPART_MAX_FILE_SIZE: 20MB
+      SPRING_SERVLET_MULTIPART_MAX_REQUEST_SIZE: 20MB
       SPRING_DATASOURCE_URL: jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}
       SPRING_DATASOURCE_USERNAME: ${DB_USER}
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD}
