@@ -113,10 +113,10 @@ def retrieve_candidates(query: str, k: int = CANDIDATE_K) -> list[dict]:
     with get_conn() as conn:
         rows = conn.execute(
             """
-            SELECT c.content, d.filename, 1 - (c.embedding <=> %s) AS score
+            SELECT c.content, d.filename, 1 - (c.embedding <=> %s::vector) AS score
             FROM chunks c
             JOIN documents d ON d.id = c.document_id
-            ORDER BY c.embedding <=> %s
+            ORDER BY c.embedding <=> %s::vector
             LIMIT %s
             """,
             (q_emb, q_emb, k),
