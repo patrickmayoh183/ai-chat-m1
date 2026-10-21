@@ -1,0 +1,36 @@
+[Unit]
+Description=AI Chat Java authentication and API gateway
+Wants=network-online.target ai-chat-ai.service
+After=network-online.target postgresql-18.service ai-chat-ai.service
+Requires=postgresql-18.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=ragapp
+Group=ragapp
+WorkingDirectory=/opt/ai-chat-m1/current/backend-java
+EnvironmentFile=/etc/ai-chat-m1/gateway.env
+# Keep the host's existing Java selection; Java 21 can run this Java 17 JAR.
+# Explicit application arguments prevent an old container port from taking effect.
+ExecStart=/usr/bin/java -Xmx192m -Xss512k -jar /opt/ai-chat-m1/current/backend-java/app.jar --server.address=127.0.0.1 --server.port=18081
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=45s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ai-chat-gateway
+
+[Install]
+WantedBy=multi-user.target

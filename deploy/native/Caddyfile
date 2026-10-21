@@ -1,0 +1,20 @@
+assistant.ai.ldjava.com {
+	# Limit the complete HTTP request body, including multipart overhead.
+	request_body {
+		max_size 20MB
+	}
+
+	@api path /api /api/*
+	handle @api {
+		reverse_proxy 127.0.0.1:18081 {
+			# Flush streamed answer events immediately.
+			flush_interval -1
+		}
+	}
+
+	handle {
+		root * /opt/ai-chat-m1/current/frontend/dist
+		try_files {path} /index.html
+		file_server
+	}
+}

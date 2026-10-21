@@ -1,13 +1,19 @@
 # AI Chat · RAG 知识库助手（M1 → M5）
 
+## 当前 ECS 原生部署
+
+当前 ECS 已使用 systemd 运行 Java 网关、FastAPI、PostgreSQL 18＋pgvector 和 Caddy；保留现有原生 Nacos、Redis，以及 `pulse.ldjava.com` 的 PulseOps 站点。部署路径、端口、备份和验收说明见 **[原生部署文档](deploy/native/README.md)**。
+
+旧 RDS 已释放且无备份，本次经用户确认使用新空库重新开始。2026-10-21，流式请求结束后的 Spring Security `ERROR`/`ASYNC` 鉴权修复已部署到 ECS：13 项本地回归和公网完整 RAG 业务验收 21/21 通过，两轮流式回答均收到 `[DONE]` 并正常结束；本次新网关进程的部署验收日志窗口内未检出鉴权或响应已提交异常，详情与观察范围见原生部署文档。2026-10-20 已完成 Docker 卸载，原 `/var/lib/docker` 镜像与数据卷目录保留、未清空。下面保留 M1—M5 说明和历史 Docker 部署章节作为开发参考，不代表当前 ECS 的部署方式。
+
 一个 **Vue + Spring Boot + FastAPI + 大模型** 的全栈 AI 应用（Java 后端 + Python AI + Vue 前端三线交汇）。
 - **M1**：打通「前端 ↔ Python 后端 ↔ 大模型」流式对话闭环
 - **M2**：接入 **RAG** —— 上传文档 → 切分 → Embedding → 存 pgvector → 提问时先检索再回答，并标注**来源**
 - **M3**：**多轮对话记忆** + **追问改写** + **召回重排(Rerank)** + **Markdown 渲染/代码高亮**
 - **M4**：**Spring Boot 网关** —— 用户体系 + **JWT 鉴权** + **每日配额**，网关鉴权/限额后转发给 FastAPI（体现 Java 基本盘）
-- **M5（当前）**：**全部容器化** —— 四服务 Docker 化，一份 `docker-compose.yml` + Nginx 反代，一条命令上线
+- **M5（历史容器化阶段）**：**全部容器化** —— 四服务 Docker 化，连接外部 RDS PostgreSQL，Caddy 提供域名 HTTPS 入口
 
-> 想一键跑起来看效果，直接看 **[§0 一键部署（Docker）](#0一键部署docker推荐)**；想本地分服务开发调试，看后面的分步启动。
+> 当前 ECS 部署与运维请看 **[原生部署文档](deploy/native/README.md)**；**[§0 Docker 一键部署](#0一键部署docker本地历史参考)** 仅供本地试运行和历史方案参考；本地分服务开发调试看后面的分步启动。
 
 ## 架构（M4）
 ```
@@ -20,6 +26,7 @@ Vue(5173) ──► Spring Boot 网关(8080)  ──►  FastAPI AI 服务(8000)
 ai-chat-m1/
 ├── backend/                # FastAPI（Python）· AI/RAG 服务
 │   ├── main.py  db.py  rag.py  rerank.py
+│   ├── rebuild_embeddings.py # 保留原文与 ID 的向量模型迁移工具
 │   ├── docker-compose.yml  # 一键起 pgvector 数据库
 │   └── requirements.txt  .env.example
 ├── backend-java/           # Spring Boot（Java 17）· 鉴权/配额/网关
@@ -54,38 +61,100 @@ RAG 流程（M3 增强版）：
 
 ---
 
-## 0.一键部署（Docker，推荐）
+## 0.一键部署（Docker，本地/历史参考）
 
 装好 Docker + Docker Compose 后，在项目根目录：
 
 ```bash
-cp .env.example .env        # 填入 OPENAI_API_KEY、改 JWT_SECRET、确认 EMBEDDING_DIM
+cp .env.example .env        # 仅首次部署：填入模型密钥、RDS 连接信息，并修改 JWT_SECRET
 docker compose up -d --build
 ```
 
-打开 **http://localhost:8088** ，注册账号即可使用。
+当前 `Caddyfile` 的入口是 **https://assistant.ai.ldjava.com/**。首次部署前，请确认域名解析到 ECS，安全组允许 80/443，RDS 白名单允许 ECS 访问；使用其他域名时同步修改 `Caddyfile`。
 
-这份 compose 会编排四个容器：
+根目录 Compose 编排四个应用容器，数据库使用外部 RDS PostgreSQL：
 ```
-web(nginx:8088) ──► gateway(spring:8080) ──► ai(fastapi:8000) ──► db(pgvector:5432)
-   前端+反代          鉴权/配额/网关            RAG/大模型            向量库
+Caddy(80/443) ──► web(nginx:80) ──► gateway(spring:8080) ──► ai(fastapi:8000)
+                                        │                       │
+                                        └──── RDS PostgreSQL ────┘
+                                               + pgvector
 ```
-- 只有 `web` 对外暴露 8088；gateway/ai/db 都在内网，互相用**服务名**通信。
-- `db` 带健康检查，`ai`/`gateway` 会等它就绪再启动；数据存在 `pgdata` 卷里。
+- 只有 Caddy 对外暴露 80/443；web/gateway/ai 通过容器内网和**服务名**通信。
+- 根目录 Compose 不创建数据库容器；RDS 需要预先建好数据库并启用 `vector` 扩展，连接信息通过根目录 `.env` 配置。
+- `backend/docker-compose.yml` 是本地开发用的 pgvector 数据库配置，与生产根目录 Compose 分开。
 - Nginx 已对 `/api` 关闭缓冲以支持 **SSE 流式**，并放开 20M 上传。
 
 常用命令：
 ```bash
 docker compose logs -f gateway     # 看某服务日志
-docker compose down                # 停止（保留数据卷）
-docker compose down -v             # 停止并清库（换 Embedding 维度时用）
+docker compose stop                # 停止应用容器，保留容器和卷
+docker compose up -d               # 启动应用容器
 ```
 
 ### 部署到云服务器
-1. 服务器装 Docker + Compose，开放安全组 **8088**（或改成 80）。
-2. 拉代码、`cp .env.example .env` 填好密钥（**务必换 JWT_SECRET**）。
-3. `docker compose up -d --build`，访问 `http://服务器IP:8088`。
-4. 生产建议：前面再挂一层带 HTTPS 的 Nginx/Caddy，把 8088 映射到 80/443 并配域名证书。
+1. 服务器安装 Docker + Compose，开放安全组 **80/443**，完成域名解析。
+2. 准备带 `vector` 扩展的 RDS PostgreSQL，将 ECS 内网地址加入 RDS 白名单。
+3. 首次部署复制 `.env.example` 为 `.env`，填写密钥和 RDS 连接信息（**务必更换 JWT_SECRET**）；已有部署直接修改原 `.env`，保留其他配置。
+4. `docker compose up -d --build`，通过 Caddy 配置的域名访问。
+
+### 当前模型与已有知识库升级
+
+当前配置使用阿里云百炼北京地域的 OpenAI 兼容接口：
+
+| 用途 | 配置 | 值 |
+|------|------|----|
+| 对话与追问改写 | `MODEL_NAME` | `qwen3.8-27b` |
+| 向量模型 | `EMBEDDING_MODEL` | `qwen3.7-text-embedding-flash` |
+| 向量维度 | `EMBEDDING_DIM` | `1024` |
+| 每批向量化片段数 | `EMBED_BATCH` | `20` |
+| 千问思考模式 | `QWEN_ENABLE_THINKING` | `false` |
+
+官方模型说明：[qwen3.8-27b](https://help.aliyun.com/zh/model-studio/qwen3-8-27b)、[qwen3.7-text-embedding-flash](https://help.aliyun.com/zh/model-studio/qwen3-7-text-embedding-flash)。免费额度是否剩余、是否到期，以及模型是否已开通，以你账户的百炼控制台为准；切换模型不保证获得新的免费额度。
+
+修改仓库 `.env.example` **不会修改 ECS 上已有的 `.env`**。对已有知识库，即使新旧模型都输出 1024 维，向量也属于不同语义空间，必须重新向量化；只修改模型名会让旧文档向量与新问题向量无法正确比较。
+
+程序会记录并校验知识库的向量模型身份。存在未迁移的旧数据或模型身份不一致时，新的 AI 服务会拒绝启动或检索，避免混用不同模型的向量。`backend/rebuild_embeddings.py` 保留 `documents`、`chunks` 的原文与 ID，默认只预览统计；加 `--apply` 后才调用新模型，全部向量生成成功后再原子替换数据库向量。迁移会消耗新向量模型的额度，耗时取决于片段数量和接口限流。
+
+ECS 上已有部署按以下顺序更新，在项目根目录执行：
+
+1. 在 RDS 控制台完成备份，并确认可以恢复。
+2. 更新项目代码，直接编辑服务器原 `.env` 中的以下五项，保留 API Key、RDS、JWT 等其他配置：
+
+   ```dotenv
+   MODEL_NAME=qwen3.8-27b
+   EMBEDDING_MODEL=qwen3.7-text-embedding-flash
+   EMBEDDING_DIM=1024
+   EMBED_BATCH=20
+   QWEN_ENABLE_THINKING=false
+   ```
+
+3. 构建新 AI 镜像，再暂停 AI 服务，防止重建期间有新的上传或检索：
+
+   ```bash
+   docker compose build ai
+   docker compose stop ai
+   ```
+
+4. 预览迁移计划。此命令不调用模型、不替换向量；确认文档与片段统计符合预期：
+
+   ```bash
+   docker compose run --rm --no-deps ai python rebuild_embeddings.py
+   ```
+
+5. 执行重建；只有所有片段都成功生成新向量后，才在事务中完成替换：
+
+   ```bash
+   docker compose run --rm --no-deps ai python rebuild_embeddings.py --apply
+   ```
+
+6. 迁移成功后启动 AI 服务，检查日志，再验证已有文档问答：
+
+   ```bash
+   docker compose up -d --no-deps ai
+   docker compose logs --tail=100 ai
+   ```
+
+此流程只构建、停止和启动 `ai`，其余容器继续运行；迁移期间 AI 问答与上传暂不可用。若迁移失败，先排查日志和额度后重试；原向量会保留，不能在新旧模型混用的状态下恢复请求。请勿使用 `docker compose down -v` 或删除数据库/表来切换模型；这既不能迁移 RDS 中的向量，还可能删除其他持久化数据或 Caddy 证书卷。
 
 ---
 
@@ -130,10 +199,11 @@ python main.py                     # http://localhost:8000
 | Embedding 模型 | EMBEDDING_DIM |
 |----------------|---------------|
 | text-embedding-3-small (OpenAI) | 1536 |
-| text-embedding-v3 (通义) | 1024 |
+| qwen3.7-text-embedding-flash (通义，当前配置) | 1024 |
+| text-embedding-v3 (通义，旧模型) | 1024 |
 | nomic-embed-text (Ollama) | 768 |
 
-改了维度后，需重建表（`docker compose down -v` 清库再重启，或手动 DROP 表）。
+更换 Embedding 模型时，**即使维度相同也必须重建向量**。本次脚本仅支持已有字段和目标配置均为 1024 维：先备份，再使用 `python rebuild_embeddings.py` 预览、`python rebuild_embeddings.py --apply` 重建，不删除表或数据卷。若需要切换为其他维度，应另外规划字段、索引和向量数据的迁移，本脚本会拒绝自动改变维度。本地运行脚本前需要在 `backend/.env` 中设置目标模型及数据库连接，迁移时暂停 FastAPI 服务。
 
 ### 零成本本地方案（Ollama）
 ```bash

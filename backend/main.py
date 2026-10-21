@@ -21,7 +21,8 @@ import rag  # noqa: E402
 import rerank  # noqa: E402
 from db import init_db  # noqa: E402
 
-MODEL_NAME = os.getenv("MODEL_NAME", "gpt-4o-mini")
+MODEL_NAME = os.getenv("MODEL_NAME", "qwen3.8-27b")
+QWEN_ENABLE_THINKING = os.getenv("QWEN_ENABLE_THINKING", "false").lower() == "true"
 TOP_K = int(os.getenv("TOP_K", "4"))
 CANDIDATE_K = int(os.getenv("CANDIDATE_K", "20"))
 CONDENSE_QUERY = os.getenv("CONDENSE_QUERY", "true").lower() == "true"
@@ -29,7 +30,7 @@ HISTORY_TURNS = int(os.getenv("HISTORY_TURNS", "6"))  # 传给模型的最近对
 
 client = OpenAI(
     api_key=os.getenv("OPENAI_API_KEY", ""),
-    base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
+    base_url=os.getenv("OPENAI_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
 )
 
 app = FastAPI(title="AI Chat M2 · RAG")
@@ -65,7 +66,12 @@ RAG_SYSTEM_PROMPT = """你是一个基于知识库的中文问答助手。
 
 @app.get("/api/health")
 def health():
-    return {"status": "ok", "model": MODEL_NAME}
+    return {
+        "status": "ok",
+        "model": MODEL_NAME,
+        "embedding_model": rag.EMBEDDING_MODEL,
+        "embedding_dimensions": rag.EMBEDDING_DIM,
+    }
 
 
 # ---------- 文档管理 ----------
@@ -108,7 +114,7 @@ def condense_query(question: str, history: list[Turn]) -> str:
         return question
     convo = "\n".join(f"{t.role}: {t.content}" for t in history[-HISTORY_TURNS:])
     try:
-        resp = client.chat.completions.create(
+        stream = client.chat.completions.create(
             model=MODEL_NAME,
             messages=[
                 {
@@ -118,8 +124,13 @@ def condense_query(question: str, history: list[Turn]) -> str:
                 {"role": "user", "content": f"对话历史：\n{convo}\n\n最新问题：{question}"},
             ],
             temperature=0,
+            stream=True,
+            **({"extra_body": {"enable_thinking": False}} if MODEL_NAME == "qwen3.8-27b" else {}),
         )
-        rewritten = (resp.choices[0].message.content or "").strip()
+        with stream:
+            rewritten = "".join(
+                chunk.choices[0].delta.content or "" for chunk in stream if chunk.choices
+            ).strip()
         return rewritten or question
     except Exception:  # noqa: BLE001  改写失败就用原问题
         return question
@@ -157,12 +168,17 @@ def chat_stream(req: ChatRequest):
             messages.append({"role": "user", "content": build_prompt(req.message, contexts)})
 
             stream = client.chat.completions.create(
-                model=MODEL_NAME, messages=messages, stream=True
+                model=MODEL_NAME, messages=messages, stream=True,
+                **({"extra_body": {"enable_thinking": QWEN_ENABLE_THINKING}}
+                   if MODEL_NAME == "qwen3.8-27b" else {}),
             )
-            for chunk in stream:
-                delta = chunk.choices[0].delta.content or ""
-                if delta:
-                    yield f"data: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
+            with stream:
+                for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    delta = chunk.choices[0].delta.content or ""
+                    if delta:
+                        yield f"data: {json.dumps({'delta': delta}, ensure_ascii=False)}\n\n"
             yield "data: [DONE]\n\n"
         except Exception as e:  # noqa: BLE001
             yield f"data: {json.dumps({'error': str(e)}, ensure_ascii=False)}\n\n"

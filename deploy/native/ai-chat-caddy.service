@@ -1,0 +1,40 @@
+[Unit]
+Description=AI Chat HTTPS reverse proxy and static frontend
+Wants=network-online.target ai-chat-gateway.service
+After=network-online.target ai-chat-gateway.service
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+Type=notify
+User=caddy
+Group=caddy
+WorkingDirectory=/var/lib/caddy
+Environment=XDG_DATA_HOME=/var/lib/caddy
+Environment=XDG_CONFIG_HOME=/var/lib/caddy/config
+StateDirectory=caddy
+StateDirectoryMode=0700
+ExecStart=/usr/local/bin/caddy run --config /etc/ai-chat-m1/Caddyfile --adapter caddyfile
+ExecReload=/usr/local/bin/caddy reload --config /etc/ai-chat-m1/Caddyfile --adapter caddyfile --force
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+UMask=0077
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ai-chat-caddy
+
+[Install]
+WantedBy=multi-user.target
